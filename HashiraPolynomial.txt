@@ -1,0 +1,191 @@
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <cmath>
+#include <cassert>
+#include <map>
+
+using namespace std;
+
+// Convert string number in base `b` to decimal int
+int baseToDecimal(const string &val, int b) {
+    int num = 0;
+    for (char c : val) {
+        int digit = c - '0';  // digits assumed 0-9 (for simplicity)
+        num = num * b + digit;
+    }
+    return num;
+}
+
+// Gaussian elimination solver for system Ax = b
+vector<double> gaussianSolve(vector<vector<double>> A, vector<double> b) {
+    int n = A.size();
+
+    for (int i = 0; i < n; i++) {
+        // Partial pivot
+        int pivot = i;
+        for (int j = i + 1; j < n; j++) {
+            if (abs(A[j][i]) > abs(A[pivot][i]))
+                pivot = j;
+        }
+        swap(A[i], A[pivot]);
+        swap(b[i], b[pivot]);
+
+        assert(abs(A[i][i]) > 1e-9);  // Pivot must not be zero
+
+        // Eliminate below
+        for (int j = i + 1; j < n; j++) {
+            double f = A[j][i] / A[i][i];
+            for (int k = i; k < n; k++) {
+                A[j][k] -= f * A[i][k];
+            }
+            b[j] -= f * b[i];
+        }
+    }
+
+    // Back substitution
+    vector<double> x(n);
+    for (int i = n - 1; i >= 0; i--) {
+        double sum = b[i];
+        for (int j = i + 1; j < n; j++) {
+            sum -= A[i][j] * x[j];
+        }
+        x[i] = sum / A[i][i];
+    }
+    return x;
+}
+
+// Simple JSON parsing for your specific input format (no external libs)
+map<string, pair<int, string>> parseJSON(ifstream &fin, int &n, int &k) {
+    map<string, pair<int, string>> data;
+
+    string line;
+    bool keys_section = false;
+    while (getline(fin, line)) {
+        // Skip empty or irrelevant lines
+        if (line.find("\"keys\"") != string::npos) {
+            keys_section = true;
+            continue;
+        }
+        if (keys_section) {
+            if (line.find("}") != string::npos) {
+                keys_section = false;
+                continue;
+            }
+            // parse n and k
+            size_t pos1 = line.find("\"n\"");
+            if (pos1 != string::npos) {
+                size_t colon = line.find(":", pos1);
+                size_t comma = line.find(",", colon);
+                string val = line.substr(colon + 1, comma - colon - 1);
+                n = stoi(val);
+            }
+            pos1 = line.find("\"k\"");
+            if (pos1 != string::npos) {
+                size_t colon = line.find(":", pos1);
+                size_t comma = line.find(",", colon);
+                if (comma == string::npos) comma = line.find("}", colon);
+                string val = line.substr(colon + 1, comma - colon - 1);
+                k = stoi(val);
+            }
+        }
+
+        // Parse roots
+        if (line.find("\"base\"") != string::npos) {
+            string base_str, value_str, key_str;
+            // Backtrack previous line to get the key (like "1": { )
+            streampos curr = fin.tellg();
+            fin.seekg(curr - (streamoff)(line.size() + 20));  // crude but works
+            string prevline;
+            getline(fin, prevline);
+            size_t q1 = prevline.find("\"");
+            size_t q2 = prevline.find("\"", q1 + 1);
+            key_str = prevline.substr(q1 + 1, q2 - q1 - 1);
+            fin.seekg(curr);
+
+            // parse base
+            size_t colon = line.find(":");
+            size_t comma = line.find(",", colon);
+            if (comma == string::npos) comma = line.find("}", colon);
+            base_str = line.substr(colon + 1, comma - colon - 1);
+            base_str.erase(remove(base_str.begin(), base_str.end(), '\"'), base_str.end());
+            int base = stoi(base_str);
+
+            // next line contains value
+            getline(fin, line);
+            colon = line.find(":");
+            comma = line.find(",", colon);
+            if (comma == string::npos) comma = line.find("}", colon);
+            value_str = line.substr(colon + 1, comma - colon - 1);
+            value_str.erase(remove(value_str.begin(), value_str.end(), '\"'), value_str.end());
+
+            data[key_str] = {base, value_str};
+        }
+    }
+
+    return data;
+}
+
+int main() {
+    ios::sync_with_stdio(false);
+    cin.tie(nullptr);
+
+    ifstream fin("input.json");
+    if (!fin.is_open()) {
+        cerr << "Failed to open input.json file\n";
+        return 1;
+    }
+
+    int n = 0, k = 0;
+    map<string, pair<int, string>> roots = parseJSON(fin, n, k);
+
+    if (roots.empty() || n == 0 || k == 0) {
+        cerr << "Invalid or empty input\n";
+        return 1;
+    }
+
+    // Convert keys to x (decimal) and values to y (decimal)
+    // We need first k roots to solve polynomial
+    vector<int> X, Y;
+
+    // Sort keys (as integers) to take first k roots in ascending order of x
+    vector<int> keys_int;
+    for (auto &p : roots) keys_int.push_back(stoi(p.first));
+    sort(keys_int.begin(), keys_int.end());
+
+    for (int i = 0; i < k; i++) {
+        int x = keys_int[i];
+        string key = to_string(x);
+        int base = roots[key].first;
+        string val = roots[key].second;
+        int y = baseToDecimal(val, base);
+
+        X.push_back(x);
+        Y.push_back(y);
+    }
+
+    // Build matrix A and vector b for polynomial coefficients
+    int degree = k - 1;
+    vector<vector<double>> A(k, vector<double>(k));
+    vector<double> b(k);
+
+    for (int i = 0; i < k; i++) {
+        double val = 1.0;
+        for (int j = 0; j < k; j++) {
+            A[i][j] = val;
+            val *= X[i];
+        }
+        b[i] = Y[i];
+    }
+
+    vector<double> coeffs = gaussianSolve(A, b);
+
+    cout << "Polynomial coefficients:\n";
+    for (int i = 0; i < k; i++) {
+        cout << "a" << i << " = " << coeffs[i] << "\n";
+    }
+
+    return 0;
+}
